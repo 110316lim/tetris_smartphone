@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tetris - Mobile</title>
+<style>
+  :root{
+    --btn-size: 72px;
+    --btn-gap: 12px;
+    --ui-bg: rgba(255,255,255,0.95);
+    --btn-bg: #222;
+    --btn-fg: #fff;
+  }
+
+  body {
+    margin: 0;
+    padding: 12px 8px 96px; /* leave space for bottom controls */
+    background: #fff;
+    color: #111;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  h1 {
+    margin: 0 0 8px;
+    font-size: 20px;
+  }
+
+  #score {
+    font-size: 18px;
+    margin-bottom: 6px;
+    font-weight: 600;
+  }
+
+  .note {
+    font-size: 13px;
+    margin-bottom: 8px;
+    color: #555;
+  }
+
+  .canvas-wrap {
+    width: min(92vw, 360px);
+    /* keep pixelated look by not stretching canvas internal resolution; scale by CSS */
+  }
+
+  canvas {
+    width: 100%;
+    height: auto;
+    background: white;
+    display: block;
+    border: 2px solid #000;
+    border-radius: 6px;
+    box-sizing: border-box;
+    touch-action: none; /* prevent browser gestures interfering */
+  }
+
+  /* bottom fixed controls */
+  .controls {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 12px;
+    display: flex;
+    justify-content: center;
+    gap: var(--btn-gap);
+    padding: 8px;
+    pointer-events: auto;
+    z-index: 40;
+  }
+
+  .control-group {
+    background: var(--ui-bg);
+    border-radius: 12px;
+    padding: 10px;
+    display: flex;
+    gap: var(--btn-gap);
+    align-items: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.08);
+  }
+
+  .btn {
+    width: var(--btn-size);
+    height: var(--btn-size);
+    border-radius: 12px;
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .btn:active {
+    transform: translateY(2px) scale(0.99);
+  }
+
+  .visually-hidden {
+    position: absolute !important;
+    height: 1px; width: 1px;
+    overflow: hidden;
+    clip: rect(1px, 1px, 1px, 1px);
+    white-space: nowrap;
+  }
+
+  /* Make controls larger on small screens */
+  @media (max-width: 360px) {
+    :root { --btn-size: 64px; --btn-gap: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<h1>🎮 TETRIS</h1>
+<div id="score">점수: 0</div>
+<div class="note">⬅ ➡ 이동 | ⬆ 회전 | SPACE 누르고 있으면 빠르게 낙하</div>
+
+<div class="canvas-wrap">
+  <canvas id="tetris" width="240" height="400" aria-label="Tetris game board"></canvas>
+</div>
+
+<!-- Mobile controls -->
+<div class="controls" role="toolbar" aria-label="game controls">
+  <div class="control-group" role="group" aria-label="direction controls">
+    <button id="btn-left" class="btn" aria-label="왼쪽">◀</button>
+    <button id="btn-right" class="btn" aria-label="오른쪽">▶</button>
+    <button id="btn-rotate" class="btn" aria-label="회전">⤴︎</button>
+  </div>
+  <div class="control-group" role="group" aria-label="drop controls">
+    <button id="btn-space" class="btn" aria-label="빨리 떨어뜨리기">⤓</button>
+  </div>
+</div>
+
+<script>
+/* ---------- Game setup (mostly unchanged) ---------- */
+const canvas = document.getElementById('tetris');
+const ctx = canvas.getContext('2d');
+
+/* Keep the internal drawing scale same as original (blocks = 20px),
+   the canvas will be sized responsively by CSS. */
+ctx.scale(20, 20);
+
+const scoreEl = document.getElementById('score');
+
+const ROWS = 20;
+const COLS = 12;
+
+const pieces = {
+  T: [[0,1,0],[1,1,1]],
+  O: [[2,2],[2,2]],
+  L: [[0,0,3],[3,3,3]],
+  J: [[4,0,0],[4,4,4]],
+  I: [[5,5,5,5]],
+  S: [[0,6,6],[6,6,0]],
+  Z: [[7,7,0],[0,7,7]]
+};
+
+function createMatrix(w, h) {
+  return Array.from({length: h}, () => Array(w).fill(0));
+}
+
+let arena = createMatrix(COLS, ROWS);
+let score = 0;
+let dropInterval = 600;
+let baseDropInterval = dropInterval; // store for restoring after fast-drop
+
+function drawMatrix(matrix, offset) {
+  matrix.forEach((row, y) => {
+    row.forEach((value, x) => {
+      if (value !== 0) {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(x + offset.x, y + offset.y, 1, 1);
+      }
+    });
+  });
+}
+
+function collide(arena, player) {
+  const m = player.matrix;
+  const o = player.pos;
+  for (let y = 0; y < m.length; y++) {
+    for (let x = 0; x < m[y].length; x++) {
+      if (m[y][x] !== 0 &&
+        (arena[y + o.y] &&
+         arena[y + o.y][x + o.x]) !== 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function merge(arena, player) {
+  player.matrix.forEach((row, y) => {
+    row.forEach((value, x) => {
+      if (value !== 0) {
+        arena[y + player.pos.y][x + player.pos.x] = value;
+      }
+    });
+  });
+}
+
+function rotateMatrix(matrix) {
+  return matrix[0].map((_, i) =>
+    matrix.map(row => row[i]).reverse()
+  );
+}
+
+function playerReset() {
+  const keys = Object.keys(pieces);
+  player.matrix = pieces[keys[Math.floor(Math.random() * keys.length)]];
+  player.pos.y = 0;
+  player.pos.x = (COLS / 2 | 0) -
+    (player.matrix[0].length / 2 | 0);
+
+  if (collide(arena, player)) {
+    arena.forEach(row => row.fill(0));
+    score = 0;
+    dropInterval = baseDropInterval;
+    updateScore();
+  }
+}
+
+function arenaSweep() {
+  let lines = 0;
+
+  outer: for (let y = arena.length - 1; y > 0; y--) {
+    for (let x = 0; x < arena[y].length; x++) {
+      if (arena[y][x] === 0) continue outer;
+    }
+    arena.splice(y, 1);
+    arena.unshift(Array(COLS).fill(0));
+    y++;
+    lines++;
+  }
+
+  if (lines > 0) {
+    score += lines * 100;
+    dropInterval = Math.max(100, baseDropInterval - Math.floor(score / 500) * 50);
+    baseDropInterval = dropInterval; // update base for next fast-drop restore logic
+    updateScore();
+    hitEffect();
+  }
+}
+
+function updateScore() {
+  scoreEl.textContent = `점수: ${score}`;
+}
+
+function hitEffect() {
+  // flash
+  canvas.style.background = '#ddd';
+  setTimeout(() => canvas.style.background = 'white', 80);
+
+  // shake
+  canvas.style.transform = 'translateX(5px)';
+  setTimeout(() => canvas.style.transform = 'translateX(-5px)', 40);
+  setTimeout(() => canvas.style.transform = 'translateX(0)', 80);
+}
+
+function playerDrop() {
+  player.pos.y++;
+  if (collide(arena, player)) {
+    player.pos.y--;
+    merge(arena, player);
+    arenaSweep();
+    playerReset();
+  }
+  dropCounter = 0;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawMatrix(arena, {x:0, y:0});
+  drawMatrix(player.matrix, player.pos);
+}
+
+let dropCounter = 0;
+let lastTime = 0;
+
+function update(time = 0) {
+  const deltaTime = time - lastTime;
+  lastTime = time;
+  dropCounter += deltaTime;
+  if (dropCounter > dropInterval) {
+    playerDrop();
+  }
+  draw();
+  requestAnimationFrame(update);
+}
+
+const player = {
+  pos: {x:0, y:0},
+  matrix: null
+};
+
+/* ---------- Keyboard input (desktop support) ---------- */
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') attemptMove(-1);
+  if (e.key === 'ArrowRight') attemptMove(1);
+  if (e.key === 'ArrowDown') playerDrop();
+  if (e.key === 'ArrowUp') attemptRotate();
+  if (e.key === ' ') {
+    // hard drop on spacebar press
+    while (!collide(arena, player)) player.pos.y++;
+    player.pos.y--;
+    merge(arena, player);
+    arenaSweep();
+    playerReset();
+  }
+});
+
+/* ---------- Helper move/rotate functions with collision checks ---------- */
+function attemptMove(dir) {
+  player.pos.x += dir;
+  if (collide(arena, player)) {
+    player.pos.x -= dir;
+  }
+}
+
+function attemptRotate() {
+  const old = player.matrix;
+  const rotated = rotateMatrix(player.matrix);
+  player.matrix = rotated;
+  // if collides, revert (simple wallkick could be added later)
+  if (collide(arena, player)) {
+    player.matrix = old;
+  }
+}
+
+/* ---------- Mobile Buttons: touch & mouse handlers ---------- */
+
+const btnLeft = document.getElementById('btn-left');
+const btnRight = document.getElementById('btn-right');
+const btnRotate = document.getElementById('btn-rotate');
+const btnSpace = document.getElementById('btn-space');
+
+let leftHoldInterval = null;
+let rightHoldInterval = null;
+
+// repeated action helper for hold behavior
+function startHold(actionFn, intervalRefSetter) {
+  actionFn(); // immediate
+  const id = setInterval(actionFn, 110); // repeat while held
+  intervalRefSetter(id);
+}
+function stopHold(intervalRefSetter) {
+  const id = intervalRefSetter();
+  if (id) {
+    clearInterval(id);
+    intervalRefSetter(null);
+  }
+}
+
+/* Left */
+btnLeft.addEventListener('touchstart', e => { e.preventDefault(); startHold(()=>attemptMove(-1), v=> leftHoldInterval = v); }, {passive:false});
+btnLeft.addEventListener('mousedown', e => { e.preventDefault(); startHold(()=>attemptMove(-1), v=> leftHoldInterval = v); });
+['touchend','touchcancel','mouseup','mouseleave'].forEach(ev => {
+  btnLeft.addEventListener(ev, e => { stopHold(()=> leftHoldInterval); }, {passive:true});
+});
+
+/* Right */
+btnRight.addEventListener('touchstart', e => { e.preventDefault(); startHold(()=>attemptMove(1), v=> rightHoldInterval = v); }, {passive:false});
+btnRight.addEventListener('mousedown', e => { e.preventDefault(); startHold(()=>attemptMove(1), v=> rightHoldInterval = v); });
+['touchend','touchcancel','mouseup','mouseleave'].forEach(ev => {
+  btnRight.addEventListener(ev, e => { stopHold(()=> rightHoldInterval); }, {passive:true});
+});
+
+/* Rotate (single tap) */
+btnRotate.addEventListener('touchstart', e => { e.preventDefault(); attemptRotate(); }, {passive:false});
+btnRotate.addEventListener('mousedown', e => { e.preventDefault(); attemptRotate(); });
+
+/* Space / Fast drop: while pressed -> reduce dropInterval; when released -> restore */
+let spaceHeld = false;
+function startFastDrop() {
+  if (spaceHeld) return;
+  spaceHeld = true;
+  // make pieces fall fast while held
+  dropInterval = 50;
+}
+function stopFastDrop() {
+  if (!spaceHeld) return;
+  spaceHeld = false;
+  dropInterval = Math.max(100, baseDropInterval); // restore to base (not less than 100ms)
+}
+
+btnSpace.addEventListener('touchstart', e => { e.preventDefault(); startFastDrop(); }, {passive:false});
+btnSpace.addEventListener('mousedown', e => { e.preventDefault(); startFastDrop(); });
+['touchend','touchcancel','mouseup','mouseleave'].forEach(ev => {
+  btnSpace.addEventListener(ev, e => { stopFastDrop(); }, {passive:true});
+});
+
+/* To improve UX: if user taps the space button briefly, perform a single hard drop */
+btnSpace.addEventListener('click', e => {
+  // quick click -> hard drop (but prevent double-action when held)
+  if (!spaceHeld) {
+    while (!collide(arena, player)) player.pos.y++;
+    player.pos.y--;
+    merge(arena, player);
+    arenaSweep();
+    playerReset();
+  }
+});
+
+/* Prevent context menu on long-press on controls */
+[btnLeft, btnRight, btnRotate, btnSpace].forEach(b => {
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+/* ---------- Start game ---------- */
+playerReset();
+update();
+</script>
+
+</body>
+</html>
